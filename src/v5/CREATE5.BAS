@@ -2,11 +2,11 @@
 '$INCLUDE: 'modules\PAL.BI'
 '$INCLUDE: 'modules\UNDO.BI'
 '$INCLUDE: 'modules\CREATE.BI'
-
 SCREEN 13, 0
+
 REDIM screenBuffer(1 TO bufferSize) AS INTEGER  ' 64,600 bytes (32,300 integers × 2 bytes each)
 REDIM stampBuffer(1 TO bufferSize) AS INTEGER   ' 64,600 bytes (32,300 integers × 2 bytes each)
-0 PRINT "Starting...":' Must include this to load
+0 PRINT "Starting...": ' Must include this to load
   
   SCREEN 13
   ' End of including
@@ -36,21 +36,93 @@ REDIM stampBuffer(1 TO bufferSize) AS INTEGER   ' 64,600 bytes (32,300 integers 
   RANDOMIZE TIMER    ' Initialize random number generator using system timer
   DEF SEG = 0        ' Set the current segment to the BIOS data area
   POKE 1047, 32      ' Turns CAPS LOCK ON
+
+  ' Near the start, let's find brightest color
+  LOCATE 1, 1
+  maxBrightness = 0
+  whiteIndex = 0
+
+  FOR i = 0 TO 255
+    ' Get RGB values for each color
+    OUT &H3C7, i
+    r = INP(&H3C9)
+    g = INP(&H3C9)
+    b = INP(&H3C9)
+    
+    ' Calculate brightness (simple average)
+    brightness = (r + g + b) / 3
+    
+    ' Keep track of brightest color
+    IF brightness > maxBrightness THEN
+      maxBrightness = brightness
+      whiteIndex = i
+      PRINT " ("; r; ","; g; ","; b; ") "; i
+      
+      ' Exit if pure white found
+      IF r = 63 AND g = 63 AND b = 63 THEN
+        i = 255  ' Force loop to end
+        EXIT FOR
+      END IF
+    END IF
+  NEXT i
+
+  ' Define cursor using palette color 15 (white in mode 13h)
+  ' Screen mask (0 = show cursor pixel, 1 = show screen)
+  cursor(0, 0) = &HFFFF: cursor(8, 0) = &HFFFF   ' All transparent
+  cursor(1, 0) = &HFFFF: cursor(9, 0) = &HFFFF
+  cursor(2, 0) = &HF81F: cursor(10, 0) = &HFFFF
+  cursor(3, 0) = &HF81F: cursor(11, 0) = &HFFFF  ' Cross shape
+  cursor(4, 0) = &H0000: cursor(12, 0) = &HFFFF  ' Solid center
+  cursor(5, 0) = &HF81F: cursor(13, 0) = &HFFFF
+  cursor(6, 0) = &HF81F: cursor(14, 0) = &HFFFF
+  cursor(7, 0) = &HFFFF: cursor(15, 0) = &HFFFF
+
+  ' Cursor mask (15 = white in mode 13h palette)
+  ' Use found white index for cursor color
+  FOR i = 0 TO 15
+    cursor(i, 1) = 0        ' Start with black
+  NEXT i
+
+  ' Set cross pattern with found white index
+  cursor(2, 1) = whiteIndex * 256 + whiteIndex  ' Cross arms
+  cursor(3, 1) = whiteIndex * 256 + whiteIndex
+  cursor(4, 1) = whiteIndex * 256 + whiteIndex  ' Center
+  cursor(5, 1) = whiteIndex * 256 + whiteIndex
+  cursor(6, 1) = whiteIndex * 256 + whiteIndex
   
   ' Try to initialize mouse multiple times
   FOR mouseRetry = 1 TO 3
-    inary(ax) = 2  ' Initialize mouse
-    CALL INT86OLD(BOUSE, inary(), outary())
-    IF outary(ax) <> 0 THEN EXIT FOR  ' Mouse initialized successfully
+    m1% = 0  ' Reset mouse
+    CALL Mouse(m1%, m2%, m3%, m4%)
+    IF m1% <> 0 THEN 
+      ' Mouse initialized successfully
+      
+      ' Set cursor shape
+      m1% = 9              ' Function 9 = Set graphics cursor
+      m2% = 8              ' X hot spot (center)
+      m3% = 8              ' Y hot spot (center)
+      m4% = VARPTR(cursor(0, 0))  ' Pointer to cursor data
+      CALL Mouse(m1%, m2%, m3%, m4%)
+      
+      ' Show cursor
+      m1% = 1
+      CALL Mouse(m1%, m2%, m3%, m4%)
+      
+      EXIT FOR
+    END IF
     ' Small delay between retries
     FOR delay = 1 TO 1000: NEXT delay
   NEXT mouseRetry
 
-  IF outary(ax) = 0 THEN
+  IF m1% = 0 THEN
     LOCATE 25, 1: PRINT "Mouse not available - Press any key to continue anyway";
     WHILE INKEY$ = "": WEND  ' Wait for keypress
     ' Continue without mouse
   END IF
+
+  ' Make sure cursor is visible
+  m1% = 1  ' Show mouse cursor
+  CALL Mouse(m1%, m2%, m3%, m4%)
 
 3
   DRAW "bm1,1c50r1"
@@ -75,7 +147,7 @@ REDIM stampBuffer(1 TO bufferSize) AS INTEGER   ' 64,600 bytes (32,300 integers 
 
   key$ = INKEY$
   ' Get mouse state first
-  CALL Mouse
+  'CALL Mouse
   
 
   IF key$ = "m" THEN CALL DisplayMemoryUsage
@@ -110,20 +182,20 @@ REDIM stampBuffer(1 TO bufferSize) AS INTEGER   ' 64,600 bytes (32,300 integers 
   ' Handle Ctrl+Z for undo
   IF key$ = CHR$(KEY_CTRL_Z) THEN
     ' Erase cursor before undo
-    IF isDrawing = 0 AND eraserMode$ = "n" THEN CALL MoveCursor(cursorX, cursorY) 
+    IF isDrawing = 0 AND eraserMode$ = "n" THEN CALL MoveCursor(cursorX, cursorY, YES) 
     
     ' Restore previous state
     CALL RestoreUndoState(screenBuffer())
     
     ' Redraw cursor after undo
-    IF isDrawing = 0 AND eraserMode$ = "n" THEN CALL MoveCursor(cursorX, cursorY)
+    IF isDrawing = 0 AND eraserMode$ = "n" THEN CALL MoveCursor(cursorX, cursorY, YES)
   END IF
 
   IF key$ = " " THEN 
-    IF isDrawing = 0 AND eraserMode$ = "n" THEN PUT (cursorX, cursorY), cursorSprite, XOR
+    IF isDrawing = 0 AND eraserMode$ = "n" THEN CALL MoveCursor(cursorX, cursorY, YES)
     CALL SaveUndoState(screenBuffer())
     PSET (cursorX, cursorY), activeColor  'Draw point at current position using current color
-    IF isDrawing = 0 AND eraserMode$ = "n" THEN PUT (cursorX, cursorY), cursorSprite, XOR
+    IF isDrawing = 0 AND eraserMode$ = "n" THEN CALL MoveCursor(cursorX, cursorY, YES)
   END IF
 
   'Add arrow key support (ASCII codes: up=0+72, down=0+80, left=0+75, right=0+77)
@@ -155,7 +227,7 @@ REDIM stampBuffer(1 TO bufferSize) AS INTEGER   ' 64,600 bytes (32,300 integers 
 
   IF oldCursorX <> cursorX OR oldCursorY <> cursorY THEN
     IF isDrawing = 0 AND eraserMode$ = "n" THEN
-      CALL MoveCursor(cursorX, cursorY)
+      CALL MoveCursor(cursorX, cursorY, YES)
     END IF
   END IF
 
@@ -250,6 +322,7 @@ REDIM stampBuffer(1 TO bufferSize) AS INTEGER   ' 64,600 bytes (32,300 integers 
         ' 7=h (up-left),    9=e (up-right)
         drawDir$ = MID$("gfhe", INSTR("1379", key$), 1)
         DRAW drawDir$ + "=" + VARPTR$(moveSize)
+        CALL MoveCursor(cursorX, cursorY, YES)
       END IF
   END SELECT
 
@@ -403,7 +476,7 @@ RETURN
 130 GOTO 100
 
 FillWithColor:
-  CALL MoveCursor(cursorX, cursorY)
+  CALL MoveCursor(cursorX, cursorY, YES)
   CALL SaveUndoState(screenBuffer())
   GET (1, 10)-(319, 199), screenBuffer
   LINE (0, 9)-(321, 9), activeColor
@@ -412,7 +485,7 @@ FillWithColor:
   LINE (0, 9)-(321, 9), 0, BF
   DrawCanvasBorder
   ' draw cursor and refresh current position
-  CALL MoveCursor(cursorX, cursorY)
+  CALL MoveCursor(cursorX, cursorY, YES)
   DRAW "c=" + VARPTR$(activeColor)
 GOTO 100
 
@@ -1041,93 +1114,17 @@ SUB DrawCanvasBorder
   LINE (right + 1, midY - markLength)-(right + 1, midY + markLength), grayColor
 END SUB
 
-SUB Mouse
-  SHARED lastMouseX, lastMouseY   ' Previous mouse X,Y coordinates (was lastB, lastA)
-  SHARED buttons AS INTEGER       ' Current mouse button state
-  SHARED buttonState AS INTEGER   ' Button state for debouncing (1=ready, 0=pressed) (was blt)
-  SHARED inary() AS INTEGER, outary() AS INTEGER
-  SHARED cursorX AS INTEGER, cursorY AS INTEGER, isDrawing AS INTEGER, eraserMode$, cursorSprite() AS INTEGER ' Add cursor array and drawing flags (was B, a, f, e$, a())
-  STATIC cursorVisible AS INTEGER  ' Track cursor visibility state
-  STATIC lastButtons AS INTEGER    ' Track previous button state
-  
-  ' Get current mouse position
-  inary(ax) = 3
-  CALL INT86OLD(BOUSE, inary(), outary())
-
-  ' Button handling
-  newButtons = outary(bx)
-
-  ' Create undo point when mouse button is first pressed
-  IF newButtons = 1 AND lastButtons = 0 THEN
-    ' Erase cursor before starting to draw
-    IF isDrawing = 0 AND eraserMode$ = "n" AND cursorVisible THEN
-      PUT (cursorX, cursorY), cursorSprite, XOR
-      cursorVisible = 0
-    END IF
-    CALL SaveUndoState(screenBuffer())
-  END IF
-
-  ' Handle button release
-  IF newButtons = 0 AND lastButtons = 1 THEN
-    ' Redraw cursor after finishing draw
-    IF isDrawing = 0 AND eraserMode$ = "n" THEN
-      CALL MoveCursor(cursorX, cursorY)
-      cursorVisible = -1
-    END IF
-  END IF
-
-  lastButtons = newButtons
-
-  ' Calculate new position
-  newX = outary(cx) \ 2    ' Was newB
-  newY = outary(dx)        ' Was newA
-  
-  ' Handle mouse movement and buttons
-  IF buttons <> 0 THEN  ' Mouse button pressed
-    IF activeColor <> 0 AND buttons = 1 THEN 
-      LINE (oldCursorX, oldCursorY)-(cursorX, cursorY), activeColor
-      ' Update old position after drawing
-      oldCursorX = cursorX
-      oldCursorY = cursorY
-    END IF
-  END IF
-
-  ' Only update position if mouse has moved
-  IF newX <> lastMouseX OR newY <> lastMouseY THEN    ' Was IF newB <> lastB OR newA <> lastA
-
-    ' Turn off draw mode in case it's on
-    isDrawing = 0    ' Was f = 0
-
-    ' Always erase cursor at OLD position if it was visible
-    IF buttons <> 1 AND isDrawing = 0 AND eraserMode$ = "n" AND cursorVisible THEN    ' Was IF buttons <> 1 AND f = 0 AND e$ = "n" AND cursorVisible
-      cursorVisible = 0
-    END IF
-    
-    ' Update to new position
-    cursorX = newX    ' Was B = newB
-    cursorY = newY    ' Was a = newA
-    
-    ' Constrain to screen boundaries
-    IF cursorX < 1 THEN cursorX = 1       ' Was IF B < 1 THEN B = 1
-    IF cursorX > 319 THEN cursorX = 319   ' Was IF B > 319 THEN B = 319
-    IF cursorY < 1 THEN cursorY = 1       ' Was IF a < 1 THEN a = 1
-    IF cursorY > 199 THEN cursorY = 199   ' Was IF a > 199 THEN a = 199
-    
-    ' Draw cursor at new position
-    IF buttons <> 1 AND isDrawing = 0 AND eraserMode$ = "n" THEN    ' Was IF buttons <> 1 AND f = 0 AND e$ = "n"
-      CALL MoveCursor(cursorX, cursorY)
-      cursorVisible = -1
-    ELSE
-      CALL MoveCursor(cursorX, cursorY)
-    END IF
-
-    
-    ' Save position for next time
-    lastMouseX = cursorX    ' Was lastB = B
-    lastMouseY = cursorY    ' Was lastA = a
-  END IF
-
-  buttons = newButtons
+SUB Mouse (m1%, m2%, m3%, m4%)
+  DIM InRegs AS RegType
+  InRegs.ax = m1%
+  InRegs.bx = m2%
+  InRegs.cx = m3%
+  InRegs.dx = m4%
+  CALL INTERRUPT(51, InRegs, InRegs)
+  m1% = InRegs.ax
+  m2% = InRegs.bx
+  m3% = InRegs.cx
+  m4% = InRegs.dx
 END SUB
 
 SUB SavePicture (filename$)
@@ -1166,7 +1163,7 @@ SUB SavePicture (filename$)
 END SUB
 
 SUB SaveSpecialData (filename$)
-    SHARED fit AS INTEGER, qa() AS INTEGER, qb() AS INTEGER, x() AS INTEGER, y() AS INTEGER
+    SHARED fit AS INTEGER, qa() AS INTEGER, qb() AS INTEGER, x() AS INTEGER
     SHARED gen$, da$(), vh$(), mess$(), ky$(), bs(), CS(), st(), df$()
     
     CLOSE
@@ -1203,7 +1200,7 @@ SUB DisplayMemoryUsage
     PRINT USING "Used:###.#K Free:###.#K Total:###.#K"; usedMem&/1024; freeMem&/1024; totalMem&/1024;
 END SUB
 
-SUB MoveCursor (newX AS INTEGER, newY AS INTEGER)
+SUB MoveCursor (newX AS INTEGER, newY AS INTEGER, clearPrevious AS string)
   SHARED cursorSprite() AS INTEGER               ' Cursor sprite data
   SHARED isDrawing AS INTEGER                    ' Drawing mode flag
   SHARED eraserMode$                             ' Eraser mode flag
@@ -1223,31 +1220,28 @@ SUB MoveCursor (newX AS INTEGER, newY AS INTEGER)
     previousY = cursorY
   END IF
 
+  ' Erase cursor at old position if needed
+  IF isDrawing = 0 AND eraserMode$ = "n" AND firstDraw = "no" AND clearPrevious = YES THEN
+    IF previousX >= 1 AND previousX <= 319 AND previousY >= 1 AND previousY <= 199 THEN
+      PUT (previousX, previousY), cursorSprite, XOR
+    END IF
+  END IF
+
   ' Constrain to screen boundaries (accounting for cursor sprite size)
   IF newX < 1 THEN newX = 1
   IF newX > 319 THEN newX = 319
   IF newY < 1 THEN newY = 1
   IF newY > 199 THEN newY = 199
-
-  IF previousX < 1 THEN previousX = 1
-  IF previousX > 319 THEN previousX = 319
-  IF previousY < 1 THEN previousY = 1
-  IF previousY > 199 THEN previousY = 199
   
   ' Only handle cursor display if not in drawing/eraser mode
   IF isDrawing = 0 AND eraserMode$ = "n" THEN
-    ' Erase cursor at old position
-    IF previousX <> newX OR previousY <> newY  AND firstDraw = "no" THEN
-      PUT (previousX, previousY), cursorSprite, XOR
-    ELSE IF firstDraw = "yes" THEN firstDraw = "no"
-    END IF
-    
     ' Update position
     previousX = newX
     previousY = newY
     
     ' Draw cursor at new position
     PUT (newX, newY), cursorSprite, XOR
+    firstDraw = "no"
   ELSE
     ' Just update position without visual cursor
     previousX = newX
