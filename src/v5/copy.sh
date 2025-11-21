@@ -42,6 +42,7 @@ rm -f "$dest_dir/DEV.BAT"
 # Create directories if they don't exist
 mkdir -p "$dest_dir/assets"
 mkdir -p "$dest_dir/modules"
+mkdir -p "$dest_dir/winTest"
 
 # Copy main files
 for file in "CREATE5.BAS" "CFG.INI" "CREATE5.MAK" "DEV.BAT"; do
@@ -60,6 +61,12 @@ cp -R "$source_dir/assets/"* "$dest_dir/assets/" 2>/dev/null || {
 # Copy all modules
 cp -R "$source_dir/modules/"* "$dest_dir/modules/" 2>/dev/null || {
     echo "Error copying modules!"
+    exit 1
+}
+
+# Copy winTest directory and its contents
+cp -R "$source_dir/winTest/"* "$dest_dir/winTest/" 2>/dev/null || {
+    echo "Error copying winTest directory!"
     exit 1
 }
 
